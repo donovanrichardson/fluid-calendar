@@ -21,6 +21,10 @@ CMD ["npm", "run", "dev"]
 # Production builder stage
 FROM base AS builder
 WORKDIR /app
+# Dummy DATABASE_URL so Prisma client and Next.js static analysis don't error at build time.
+# The real value is injected at runtime by docker-compose.
+ENV DATABASE_URL=postgresql://build:build@localhost/build
+ENV NEXTAUTH_SECRET=build-placeholder-secret-32-chars-min
 COPY . .
 COPY package*.json ./
 RUN npm ci --legacy-peer-deps --ignore-scripts
