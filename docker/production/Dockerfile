@@ -14,6 +14,11 @@ RUN npx prisma generate
 # Copy source
 COPY . .
 
+# Dummy build-time env so Next.js static analysis doesn't fail on DB routes.
+# Real values are injected at runtime by docker-compose.
+ENV DATABASE_URL=postgresql://build:build@localhost/build
+ENV NEXTAUTH_SECRET=build-placeholder-secret-32-chars-min
+
 # Build application
 RUN npm run build
 
