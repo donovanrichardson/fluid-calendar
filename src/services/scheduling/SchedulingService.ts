@@ -131,9 +131,7 @@ export class SchedulingService {
     //TODO: move to utils
     // Use the same windows as scheduling
     const windows = [
-      { days: 7, label: "1 week" },
-      // { days: 14, label: "2 weeks" },
-      // { days: 30, label: "1 month" },
+      { days: parseInt(process.env.SCHEDULE_HORIZON_DAYS ?? "7"), label: "horizon" },
     ];
 
     // Process tasks in parallel batches
@@ -242,9 +240,7 @@ export class SchedulingService {
 
     const now = newDate();
     const windows = [
-      { days: 7, label: "1 week" },
-      // { days: 14, label: "2 weeks" },
-      // { days: 30, label: "1 month" },
+      { days: parseInt(process.env.SCHEDULE_HORIZON_DAYS ?? "7"), label: "horizon" },
     ];
 
     for (const window of windows) {

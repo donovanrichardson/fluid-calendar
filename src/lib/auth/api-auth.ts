@@ -15,6 +15,18 @@ export async function authenticateRequest(
   request: NextRequest,
   logSource: string
 ) {
+  // Service-to-service API key bypass (e.g. Matrix bot).
+  // Requires SCHEDULER_API_KEY and SERVICE_USER_ID env vars to be set.
+  const apiKey = request.headers.get("x-api-key");
+  if (apiKey && apiKey === process.env.SCHEDULER_API_KEY) {
+    const userId = process.env.SERVICE_USER_ID;
+    if (userId) {
+      return { userId };
+    }
+    logger.warn("API key accepted but SERVICE_USER_ID is not set", {}, logSource);
+    return { response: new NextResponse("Service account not configured", { status: 503 }) };
+  }
+
   // Get the user token from the request
   const token = await getToken({
     req: request,
