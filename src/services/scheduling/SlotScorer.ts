@@ -153,9 +153,14 @@ export class SlotScorer {
       return baseScore * (1 - timePenalty);
     }
 
-    // For future tasks (unchanged)
+    // For future tasks: score by proximity to deadline.
+    // Slots past the due date are penalized (score 0) — exp(-negative) would
+    // otherwise exceed 1.0 and produce the maximum score, which is wrong.
     const minutesToDeadline = differenceInMinutes(task.dueDate, slot.start);
     const daysToDeadline = minutesToDeadline / (24 * 60);
+    if (daysToDeadline < 0) {
+      return 0;
+    }
     const score = Math.min(0.99, Math.exp(-daysToDeadline / 3));
 
     return score;
