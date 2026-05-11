@@ -278,6 +278,26 @@ export function convertRRuleStringToICalRRule(
 }
 
 /**
+ * Extracts EXDATE property values from a VEVENT component as JS Dates.
+ * Returns an empty array if no EXDATEs are present.
+ * Used during CalDAV sync to filter out single-occurrence deletions.
+ */
+export function extractExdatesFromVEvent(vevent: ICAL.Component): Date[] {
+  try {
+    return vevent
+      .getAllProperties("exdate")
+      .map((p) => (p.getFirstValue() as ICAL.Time).toJSDate());
+  } catch (error) {
+    logger.warn(
+      "Failed to extract EXDATE properties from VEVENT",
+      { error: error instanceof Error ? error.message : "Unknown error" },
+      LOG_SOURCE
+    );
+    return [];
+  }
+}
+
+/**
  * Converts a VEVENT component to a CalendarEvent
  * @param vevent VEVENT component
  * @param vcalendar Parent VCALENDAR component

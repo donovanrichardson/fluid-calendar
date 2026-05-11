@@ -8,7 +8,10 @@ import { prisma } from "@/lib/prisma";
 
 import { CalendarEventWithFeed } from "@/types/calendar";
 
-import { convertVEventToCalendarEvent } from "./caldav-helpers";
+import {
+  convertVEventToCalendarEvent,
+  extractExdatesFromVEvent,
+} from "./caldav-helpers";
 import {
   CalDAVCalendarObject,
   CalendarEventInput,
@@ -74,12 +77,17 @@ export class CalDAVCalendarService {
   }
 
   private async expandRecurringEvents(
-    masterEvents: CalendarEvent[]
+    masterEvents: CalendarEvent[],
+    exdates: Map<string, Date[]>
   ): Promise<CalendarEvent[]> {
     const instances: CalendarEvent[] = [];
     for (const masterEvent of masterEvents) {
       if (masterEvent.isRecurring) {
-        const instanceEvents = await this.expandMasterEvent(masterEvent);
+        const masterExdates = exdates.get(masterEvent.externalEventId ?? "") ?? [];
+        const instanceEvents = await this.expandMasterEvent(
+          masterEvent,
+          masterExdates
+        );
         instances.push(...instanceEvents);
       }
     }
@@ -87,55 +95,55 @@ export class CalDAVCalendarService {
   }
 
   private async expandMasterEvent(
-    masterEvent: CalendarEvent
+    masterEvent: CalendarEvent,
+    exdates: Date[] = []
   ): Promise<CalendarEvent[]> {
-    //todo expand master event locally and return all instances
     if (!masterEvent.isRecurring || !masterEvent.recurrenceRule) {
       return [];
     }
 
     try {
-      // Import RRule from the rrule library
       const { RRule } = await import("rrule");
-
-      // Define the time range for expansion (1 year back to 1 year ahead)
       const timeRange = this.getTimeRange();
-
-      // Parse the recurrence rule
       const options = RRule.parseString(masterEvent.recurrenceRule);
-
-      // Set the start date from the master event
       options.dtstart = masterEvent.start;
-
-      // Create the RRule instance
       const rule = new RRule(options);
 
-      // Get all occurrences between the start and end dates
       const occurrences = rule.between(timeRange.start, timeRange.end, true);
 
-      // Create instance events for each occurrence
-      const instanceEvents: CalendarEvent[] = occurrences
-        .map((date) => {
-          // Calculate the duration of the master event
-          const duration =
-            masterEvent.end.getTime() - masterEvent.start.getTime();
+      // Filter occurrences excluded by EXDATE (single-occurrence deletions).
+      const exdateMs = new Set(exdates.map((d) => d.getTime()));
+      const filtered =
+        exdateMs.size > 0
+          ? occurrences.filter((d) => !exdateMs.has(d.getTime()))
+          : occurrences;
 
-          // Create a new end date for this instance
-          const endDate = new Date(date.getTime() + duration);
+      if (exdateMs.size > 0) {
+        logger.info(
+          "Filtering EXDATE occurrences from recurring event expansion",
+          {
+            eventId: masterEvent.id,
+            title: masterEvent.title,
+            totalOccurrences: occurrences.length,
+            excluded: occurrences.length - filtered.length,
+            exdates: exdates.map((d) => d.toISOString()),
+          },
+          LOG_SOURCE
+        );
+      }
 
-          // Create the instance event
-          return {
-            ...masterEvent,
-            externalEventId: masterEvent.externalEventId,
-            start: date,
-            end: endDate,
-            isRecurring: true,
-            recurrenceRule: masterEvent.recurrenceRule,
-            isMaster: false,
-            recurringEventId: masterEvent.externalEventId,
-          };
-        })
-        .filter(Boolean) as CalendarEvent[];
+      const duration =
+        masterEvent.end.getTime() - masterEvent.start.getTime();
+
+      const instanceEvents: CalendarEvent[] = filtered.map((date) => ({
+        ...masterEvent,
+        start: date,
+        end: new Date(date.getTime() + duration),
+        isRecurring: true,
+        recurrenceRule: masterEvent.recurrenceRule,
+        isMaster: false,
+        recurringEventId: masterEvent.externalEventId,
+      }));
 
       return instanceEvents;
     } catch (error) {
@@ -169,18 +177,19 @@ export class CalDAVCalendarService {
       const client = await this.getClient();
       if (!client) return [];
 
-      // Fetch master events (without expand)
-      const masterEvents = await this.fetchMasterEvents(
+      const { events: masterEvents, exdates } = await this.fetchMasterEvents(
         client,
         start,
         end,
         calendarPath
       );
 
-      const instanceEvents = await this.expandRecurringEvents(masterEvents);
+      const instanceEvents = await this.expandRecurringEvents(
+        masterEvents,
+        exdates
+      );
 
-      const allEvents = [...masterEvents, ...instanceEvents];
-      return allEvents;
+      return [...masterEvents, ...instanceEvents];
     } catch (error) {
       logger.error(
         "Failed to fetch CalDAV events",
@@ -220,20 +229,15 @@ export class CalDAVCalendarService {
     start: Date,
     end: Date,
     calendarPath: string
-  ): Promise<CalendarEvent[]> {
-    // Create query parameters for master events
+  ): Promise<{ events: CalendarEvent[]; exdates: Map<string, Date[]> }> {
     const queryParams = this.createCalDAVQueryParams(
       calendarPath,
       start,
       end,
-      false // Don't use expand for master events
+      false
     );
-
-    // Fetch calendar objects
     const calendarObjects = await client.calendarQuery(queryParams);
-
-    // Process the calendar objects to extract master events
-    return await this.processCalendarObjects(calendarObjects);
+    return this.processCalendarObjects(calendarObjects);
   }
 
   /**
@@ -296,34 +300,26 @@ export class CalDAVCalendarService {
    */
   private async processCalendarObjects(
     calendarObjects: DAVResponse[]
-  ): Promise<CalendarEvent[]> {
+  ): Promise<{ events: CalendarEvent[]; exdates: Map<string, Date[]> }> {
     const events: CalendarEvent[] = [];
-    // Track UIDs to avoid duplicates
+    const exdates = new Map<string, Date[]>();
     const processedUids = new Set<string>();
 
-    // Convert DAVResponse objects to CalDAVCalendarObject format
     const calendarData = this.extractCalendarData(calendarObjects);
 
     for (const obj of calendarData) {
       try {
-        // Extract iCalendar data
         const icalData = this.extractICalData(obj);
         if (!icalData) continue;
 
-        // Parse the iCalendar data
         const vevents = this.parseICalData(icalData, obj.url);
         if (!vevents || vevents.length === 0) continue;
 
-        // Process each VEVENT component
         for (const vevent of vevents) {
-          // Extract event properties
           const { uid, hasRRule, hasRecurrenceId } =
             this.extractEventProperties(vevent);
 
-          // Convert VEVENT to CalendarEvent
           const event = convertVEventToCalendarEvent(vevent);
-
-          // Set event properties based on its type
           this.setEventTypeProperties(
             event,
             uid,
@@ -332,6 +328,24 @@ export class CalDAVCalendarService {
             processedUids
           );
           events.push(event);
+
+          // Extract EXDATEs from master recurring events so expansion can
+          // filter out single-occurrence deletions applied via CalDAV EXDATE.
+          if (hasRRule && !hasRecurrenceId) {
+            const eventExdates = extractExdatesFromVEvent(vevent);
+            if (eventExdates.length > 0) {
+              exdates.set(uid, eventExdates);
+              logger.info(
+                "Found EXDATE entries on recurring event",
+                {
+                  uid,
+                  count: eventExdates.length,
+                  dates: eventExdates.map((d) => d.toISOString()),
+                },
+                LOG_SOURCE
+              );
+            }
+          }
         }
       } catch (error) {
         logger.error(
@@ -345,7 +359,7 @@ export class CalDAVCalendarService {
       }
     }
 
-    return events;
+    return { events, exdates };
   }
 
   /**
@@ -749,140 +763,118 @@ export class CalDAVCalendarService {
       // Create a URL for the event using the externalEventId
       const eventUrl = `${normalizedCalendarPath}/${externalEventId}.ics`;
 
-      let response;
-      try {
-        // Try using DELETE method first (works better with some CalDAV servers like Fastmail)
-        response = await fetch(eventUrl, {
-          method: "DELETE",
-          headers: {
-            Authorization:
-              "Basic " +
-              Buffer.from(
-                `${this.account.caldavUsername || this.account.email}:${
-                  this.account.accessToken
-                }`
-              ).toString("base64"),
-          },
+      const authHeader =
+        "Basic " +
+        Buffer.from(
+          `${this.account.caldavUsername || this.account.email}:${
+            this.account.accessToken
+          }`
+        ).toString("base64");
+
+      // Single-instance delete on a recurring event: do NOT delete the resource;
+      // instead, add an EXDATE to the master VEVENT so the series remains but
+      // this occurrence is excluded. Standard iCalendar/CalDAV pattern.
+      if (mode === "single" && event.isRecurring) {
+        // Resolve the master event: either this event itself, or its master
+        const masterEvent = event.masterEventId
+          ? await prisma.calendarEvent.findFirst({
+              where: { id: event.masterEventId, feedId: event.feedId },
+            })
+          : event;
+
+        if (!masterEvent || !masterEvent.recurrenceRule) {
+          throw new Error(
+            "Cannot delete single occurrence: master event or recurrence rule not found"
+          );
+        }
+
+        const masterEventUrl = `${normalizedCalendarPath}/${masterEvent.externalEventId}.ics`;
+        const masterEventResponse = await fetch(masterEventUrl, {
+          headers: { Authorization: authHeader },
         });
 
-        // Check if the response indicates success (2xx status code)
-        if (response.status < 200 || response.status >= 300) {
-          logger.error(
-            "Server returned error status when deleting event with DELETE",
-            {
-              status: response.status,
-              statusText: response.statusText,
-              calendarPath,
-              eventId: externalEventId,
-              eventUrl,
-              mode,
-            },
-            LOG_SOURCE
+        if (!masterEventResponse.ok) {
+          throw new Error(
+            `Failed to fetch master event for EXDATE update: ${masterEventResponse.statusText}`
           );
+        }
 
-          // If DELETE fails, fall back to the deleteObject method
-          response = await client.deleteObject({
-            url: eventUrl,
+        const icalData = await masterEventResponse.text();
+        const jcalData = ICAL.parse(icalData);
+        const vcalendar = new ICAL.Component(jcalData);
+        const vevent = vcalendar.getFirstSubcomponent("vevent");
+
+        if (!vevent) {
+          throw new Error("Master event iCal has no VEVENT");
+        }
+
+        const exdate = new ICAL.Property("exdate");
+        exdate.setValue(ICAL.Time.fromJSDate(event.start, false));
+        exdate.setParameter("value", "date-time");
+        vevent.addProperty(exdate);
+
+        const putResponse = await fetch(masterEventUrl, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "text/calendar; charset=utf-8",
+            Authorization: authHeader,
+          },
+          body: vcalendar.toString(),
+        });
+
+        if (putResponse.status < 200 || putResponse.status >= 300) {
+          throw new Error(
+            `Failed to PUT master event with EXDATE: ${putResponse.statusText}`
+          );
+        }
+      } else {
+        // Series delete (or non-recurring single delete): remove the iCal resource.
+        let response;
+        try {
+          response = await fetch(eventUrl, {
+            method: "DELETE",
+            headers: { Authorization: authHeader },
           });
 
-          // Check if the fallback method also failed
           if (response.status < 200 || response.status >= 300) {
             logger.error(
-              "Server returned error status when deleting event with fallback method",
+              "Server returned error status when deleting event with DELETE",
               {
                 status: response.status,
                 statusText: response.statusText,
                 calendarPath,
                 eventId: externalEventId,
+                eventUrl,
                 mode,
               },
               LOG_SOURCE
             );
-            throw new Error(
-              `Failed to delete event on server: ${
-                response.statusText || response.status
-              }`
-            );
-          }
-        }
-      } catch (deleteError) {
-        logger.error(
-          "Failed to delete event on CalDAV server",
-          {
-            error:
-              deleteError instanceof Error
-                ? deleteError.message
-                : "Unknown error",
-            stack:
-              deleteError instanceof Error && deleteError.stack
-                ? deleteError.stack
-                : null,
-            calendarPath,
-            eventUrl,
-            mode,
-          },
-          LOG_SOURCE
-        );
-        throw deleteError;
-      }
 
-      // If deleting a single instance, we need to handle it differently
-      if (mode === "single" && event.isRecurring && event.masterEventId) {
-        // Get the master event
-        const masterEvent = await prisma.calendarEvent.findFirst({
-          where: {
-            id: event.masterEventId,
-            feedId: event.feedId,
-          },
-        });
+            response = await client.deleteObject({ url: eventUrl });
 
-        if (masterEvent && masterEvent.recurrenceRule) {
-          // Create an EXDATE for this instance
-          const exdate = new ICAL.Property("exdate");
-          exdate.setValue(ICAL.Time.fromJSDate(event.start, false));
-          exdate.setParameter("value", "date-time");
-
-          // Get the master event's iCalendar data
-          const masterEventUrl = `${normalizedCalendarPath}/${masterEvent.externalEventId}.ics`;
-          const masterEventResponse = await fetch(masterEventUrl, {
-            headers: {
-              Authorization:
-                "Basic " +
-                Buffer.from(
-                  `${this.account.caldavUsername || this.account.email}:${
-                    this.account.accessToken
-                  }`
-                ).toString("base64"),
-            },
-          });
-
-          if (masterEventResponse.ok) {
-            const icalData = await masterEventResponse.text();
-            const jcalData = ICAL.parse(icalData);
-            const vcalendar = new ICAL.Component(jcalData);
-            const vevent = vcalendar.getFirstSubcomponent("vevent");
-
-            if (vevent) {
-              // Add the EXDATE to the event
-              vevent.addProperty(exdate);
-
-              // Update the event on the server
-              await fetch(masterEventUrl, {
-                method: "PUT",
-                headers: {
-                  "Content-Type": "text/calendar; charset=utf-8",
-                  Authorization:
-                    "Basic " +
-                    Buffer.from(
-                      `${this.account.caldavUsername || this.account.email}:${
-                        this.account.accessToken
-                      }`
-                    ).toString("base64"),
-                },
-                body: vcalendar.toString(),
-              });
+            if (response.status < 200 || response.status >= 300) {
+              throw new Error(
+                `Failed to delete event on server: ${
+                  response.statusText || response.status
+                }`
+              );
             }
           }
+        } catch (deleteError) {
+          logger.error(
+            "Failed to delete event on CalDAV server",
+            {
+              error:
+                deleteError instanceof Error
+                  ? deleteError.message
+                  : "Unknown error",
+              calendarPath,
+              eventUrl,
+              mode,
+            },
+            LOG_SOURCE
+          );
+          throw deleteError;
         }
       }
 
