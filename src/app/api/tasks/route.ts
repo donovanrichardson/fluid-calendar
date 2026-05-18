@@ -142,6 +142,8 @@ export async function POST(request: NextRequest) {
     const task = await prisma.task.create({
       data: {
         ...taskData,
+        status: taskData.status ?? "TODO",
+        isAutoScheduled: taskData.isAutoScheduled ?? true,
         // Associate the task with the current user
         userId,
         isRecurring: !!recurrenceRule,
