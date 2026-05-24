@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { authenticateRequest } from "@/lib/auth/api-auth";
-import { applyTimezone, newDate } from "@/lib/date-utils";
+import { applyTimezone, newDate, parseDateRangeParams } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 
@@ -16,16 +16,22 @@ export async function GET(request: NextRequest) {
     }
 
     const userId = auth.userId;
-    const tz = new URL(request.url).searchParams.get("tz");
+    const params = new URL(request.url).searchParams;
+    const tz = params.get("tz");
+    const { from, to } = parseDateRangeParams(params.get("from"), params.get("to"));
 
     logger.debug("Fetching events from database...", {}, LOG_SOURCE);
 
     // Get events from feeds that belong to the current user
     const events = await prisma.calendarEvent.findMany({
       where: {
-        feed: {
-          userId,
-        },
+        feed: { userId },
+        ...(from || to ? {
+          start: {
+            ...(from ? { gte: from } : {}),
+            ...(to   ? { lte: to   } : {}),
+          },
+        } : {}),
       },
       include: {
         feed: {

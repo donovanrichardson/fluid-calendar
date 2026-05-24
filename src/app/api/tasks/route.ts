@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { RRule } from "rrule";
 
 import { authenticateRequest } from "@/lib/auth/api-auth";
-import { applyTimezone, newDate } from "@/lib/date-utils";
+import { applyTimezone, newDate, parseDateRangeParams } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 import {
@@ -27,6 +27,10 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const tz = searchParams.get("tz");
+    const { from: scheduledFrom, to: scheduledTo } = parseDateRangeParams(
+      searchParams.get("from"),
+      searchParams.get("to")
+    );
     const status = searchParams.getAll("status") as TaskStatus[];
     const tagIds = searchParams.getAll("tagIds");
     const energyLevel = searchParams.getAll("energyLevel") as EnergyLevel[];
@@ -71,6 +75,12 @@ export async function GET(request: NextRequest) {
         ...(hideUpcomingTasks && {
           OR: [{ startDate: null }, { startDate: { lte: now } }],
         }),
+        ...(scheduledFrom || scheduledTo ? {
+          scheduledStart: {
+            ...(scheduledFrom ? { gte: scheduledFrom } : {}),
+            ...(scheduledTo   ? { lte: scheduledTo   } : {}),
+          },
+        } : {}),
       },
       include: {
         tags: true,

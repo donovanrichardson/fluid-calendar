@@ -268,6 +268,18 @@ export {
   isBefore,
 };
 
+export function parseDateRangeParams(
+  from: string | null,
+  to: string | null
+): { from?: Date; to?: Date } {
+  const parse = (s: string | null): Date | undefined => {
+    if (!s) return undefined;
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? undefined : d;
+  };
+  return { from: parse(from), to: parse(to) };
+}
+
 export function applyTimezone(
   obj: Record<string, unknown>,
   tz: string,
