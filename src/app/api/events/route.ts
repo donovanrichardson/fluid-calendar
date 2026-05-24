@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { authenticateRequest } from "@/lib/auth/api-auth";
-import { newDate } from "@/lib/date-utils";
+import { applyTimezone, newDate } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 
@@ -16,6 +16,7 @@ export async function GET(request: NextRequest) {
     }
 
     const userId = auth.userId;
+    const tz = new URL(request.url).searchParams.get("tz");
 
     logger.debug("Fetching events from database...", {}, LOG_SOURCE);
 
@@ -37,7 +38,12 @@ export async function GET(request: NextRequest) {
     });
 
     logger.debug(`Found ${events.length} events in database`, {}, LOG_SOURCE);
-    return NextResponse.json(events);
+
+    const EVENT_TS_FIELDS = ["start", "end", "created", "lastModified", "createdAt", "updatedAt"];
+    const payload = tz
+      ? events.map((e) => applyTimezone(e as unknown as Record<string, unknown>, tz, EVENT_TS_FIELDS))
+      : events;
+    return NextResponse.json(payload);
   } catch (error) {
     logger.error(
       "Failed to fetch events:",

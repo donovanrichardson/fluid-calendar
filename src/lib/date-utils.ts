@@ -267,3 +267,18 @@ export {
   areIntervalsOverlapping,
   isBefore,
 };
+
+export function applyTimezone(
+  obj: Record<string, unknown>,
+  tz: string,
+  fields: string[]
+): Record<string, unknown> {
+  const result = { ...obj };
+  for (const field of fields) {
+    const val = result[field];
+    if (val instanceof Date) {
+      result[field] = formatInTimeZone(val, tz, "yyyy-MM-dd'T'HH:mm:ssxxx");
+    }
+  }
+  return result;
+}

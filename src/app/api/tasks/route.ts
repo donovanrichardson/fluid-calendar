@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { RRule } from "rrule";
 
 import { authenticateRequest } from "@/lib/auth/api-auth";
-import { newDate } from "@/lib/date-utils";
+import { applyTimezone, newDate } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 import {
@@ -26,6 +26,7 @@ export async function GET(request: NextRequest) {
     const userId = auth.userId;
 
     const { searchParams } = new URL(request.url);
+    const tz = searchParams.get("tz");
     const status = searchParams.getAll("status") as TaskStatus[];
     const tagIds = searchParams.getAll("tagIds");
     const energyLevel = searchParams.getAll("energyLevel") as EnergyLevel[];
@@ -80,7 +81,16 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    return NextResponse.json(tasks);
+    const TASK_TS_FIELDS = [
+      "dueDate", "startDate", "scheduledStart", "scheduledEnd",
+      "postponedUntil", "completedAt", "lastCompletedDate",
+      "lastScheduled", "lastSyncedAt", "externalCreatedAt",
+      "externalUpdatedAt", "createdAt", "updatedAt",
+    ];
+    const payload = tz
+      ? tasks.map((t) => applyTimezone(t as unknown as Record<string, unknown>, tz, TASK_TS_FIELDS))
+      : tasks;
+    return NextResponse.json(payload);
   } catch (error) {
     logger.error(
       "Error fetching tasks:",
