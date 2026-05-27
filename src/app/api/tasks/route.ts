@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
       searchParams.get("from"),
       searchParams.get("to")
     );
-    const status = searchParams.getAll("status") as TaskStatus[];
+    const status = searchParams.getAll("status").map((s) => s.toLowerCase()) as TaskStatus[];
     const tagIds = searchParams.getAll("tagIds");
     const energyLevel = searchParams.getAll("energyLevel") as EnergyLevel[];
     const timePreference = searchParams.getAll(
@@ -124,6 +124,7 @@ export async function POST(request: NextRequest) {
 
     const json = await request.json();
     const { tagIds, recurrenceRule, ...taskData } = json;
+    if (taskData.status) taskData.status = taskData.status.toLowerCase();
 
     // Normalize and validate recurrence rule if provided
     const standardizedRecurrenceRule = recurrenceRule
@@ -162,7 +163,7 @@ export async function POST(request: NextRequest) {
     const task = await prisma.task.create({
       data: {
         ...taskData,
-        status: taskData.status ?? "TODO",
+        status: taskData.status ?? TaskStatus.TODO,
         isAutoScheduled: taskData.isAutoScheduled ?? true,
         // Associate the task with the current user
         userId,

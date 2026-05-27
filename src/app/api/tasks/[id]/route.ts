@@ -95,6 +95,8 @@ export async function PUT(
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { tagIds, project, projectId, userId: _, ...updates } = json;
 
+    if (updates.status) updates.status = updates.status.toLowerCase();
+
     // Set completedAt when task is marked as completed
     if (
       updates.status === TaskStatus.COMPLETED &&
